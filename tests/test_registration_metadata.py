@@ -109,3 +109,53 @@ def test_listing_preserves_rows_and_filters_before_labels_and_paging():
     assert filtered['total'] == 1 and filtered['nextOffset'] is None
     assert filtered['items'][0]['label'] == 'Reports'
     assert rows == before and 'label' not in rows[0]
+
+
+@pytest.mark.parametrize(('initial', 'probed', 'observed_available'), [
+    (False, True, False),
+    (True, True, False),
+    (True, False, True),
+    (False, False, True),
+])
+def test_reconcile_keeps_probed_availability_over_stale_observed_snapshot(initial, probed, observed_available):
+    row = {'id': 'ws-1', 'nativeProject': 'proj', 'name': 'Project', 'path': '/project',
+           'available': initial, 'sessionCount': 1}
+    registrations = [row]
+    known = [{'id': 'ws-1', 'path': '/project', 'available': probed}]
+    observed = [{'id': 'ws-1', 'nativeProject': 'proj', 'name': 'Project', 'path': '/project',
+                 'available': observed_available, 'sessionCount': 2, 'workerSessionCount': 1}]
+
+    result = reconcile(registrations, known, observed, hidden_ids=[], managed_paths=set())
+
+    assert result.by_id['ws-1'] is row
+    assert row['available'] is probed
+    assert row['sessionCount'] == 2 and row['workerSessionCount'] == 1
+    assert result.registrations_changed is True
+
+    # A second refresh with no metadata changes and the same stale observation reports unchanged.
+    again = reconcile(registrations, known, observed, hidden_ids=[], managed_paths=set())
+    assert row['available'] is probed
+    assert again.registrations_changed is False
+
+
+def test_reconcile_uses_observed_availability_when_registration_was_not_probed():
+    unprobed = {'id': 'unprobed', 'nativeProject': 'p1', 'name': 'P1', 'path': '/p1', 'available': True}
+    unknown = {'id': 'unknown', 'nativeProject': 'p2', 'name': 'P2', 'path': '/p2', 'available': True}
+    mismatched = {'id': 'mismatched', 'nativeProject': 'p3', 'name': 'P3', 'path': '/p3', 'available': True}
+    registrations = [unprobed, unknown, mismatched]
+    known = [
+        {'id': 'unknown', 'path': '/p2', 'available': None},
+        {'id': 'mismatched', 'path': '/other', 'available': True},
+    ]
+    observed = [
+        {'id': 'unprobed', 'nativeProject': 'p1', 'path': '/p1', 'available': False},
+        {'id': 'unknown', 'nativeProject': 'p2', 'path': '/p2', 'available': False},
+        {'id': 'mismatched', 'nativeProject': 'p3', 'path': '/p3', 'available': False},
+    ]
+
+    result = reconcile(registrations, known, observed, hidden_ids=[], managed_paths=set())
+
+    assert unprobed['available'] is False
+    assert unknown['available'] is False
+    assert mismatched['available'] is False
+    assert result.registrations_changed is True

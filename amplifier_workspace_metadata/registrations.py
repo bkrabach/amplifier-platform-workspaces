@@ -21,6 +21,9 @@ def reconcile(registrations, known, observed, *, hidden_ids, managed_paths):
     the affected state under its existing lock. New rows retain the existing
     shallow-copy semantics for observed fields.
     A remap carries the observed destination path at that point in the scan.
+    Caller-probed availability in ``known`` takes precedence over ``observed``
+    availability for matching registrations so stale cached snapshots cannot
+    overwrite fresher availability probes.
     """
     hidden_workspaces = set(hidden_ids)
     registrations_changed = hidden_changed = False
@@ -33,11 +36,15 @@ def reconcile(registrations, known, observed, *, hidden_ids, managed_paths):
     for item in registrations:
         if not item.get('path'):
             unresolved_by_project.setdefault(item.get('nativeProject'), {})[item['id']] = item
+    probed_availability = set()
     for row in known:
         previous = workspaces.get(row['id'])
-        if previous and previous.get('path') == row.get('path') and previous.get('available') != row['available']:
-            previous['available'] = row['available']
-            registrations_changed = True
+        if previous and previous.get('path') == row.get('path') and 'available' in row:
+            if isinstance(row['available'], bool):
+                probed_availability.add(row['id'])
+            if previous.get('available') != row['available']:
+                previous['available'] = row['available']
+                registrations_changed = True
     for row in observed:
         if row.get('path') in managed_paths:
             continue
@@ -59,6 +66,8 @@ def reconcile(registrations, known, observed, *, hidden_ids, managed_paths):
             registrations_changed = True
         else:
             for key in ('nativeProject', 'available', 'sessionCount', 'workerSessionCount'):
+                if key == 'available' and row['id'] in probed_availability:
+                    continue
                 if key in row and previous.get(key) != row[key]:
                     previous[key] = row[key]; registrations_changed = True
         if not previous.get('path'):
